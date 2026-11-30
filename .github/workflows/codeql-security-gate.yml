@@ -34,6 +34,7 @@ jobs:
         with:
           category: "/language:python"
 
+      
       - name: Security Gate - Check CWE findings
         env:
           SARIF_DIR: ${{ steps.analyze.outputs.sarif-output }}
@@ -46,41 +47,57 @@ jobs:
           import sys
           from pathlib import Path
 
-          sarif_dir = Path(os.environ["SARIF_DIR"])
-          files = list(sarif_dir.rglob("*.sarif")) if sarif_dir.is_dir() else []
+          root = Path(os.environ["SARIF_DIR"])
+          files = list(root.rglob("*.sarif")) if root.is_dir() else []
 
           if not files:
-              print("ERROR: CodeQL SARIF report not found!")
+              print(f"ERROR: No SARIF files in {root}")
               sys.exit(1)
 
           findings = []
+          total = 0
 
           for file in files:
-              with file.open(encoding="utf-8") as f:
-                  report = json.load(f)
+              print(f"Reading: {file}")
 
-              for run in report.get("runs", []):
-                  rules = run.get("tool", {}).get(
-                      "driver", {}
-                  ).get("rules", [])
+              data = json.loads(file.read_text(encoding="utf-8"))
+
+              for run in data.get("runs", []):
+                  tool = run.get("tool", {})
+                  driver = tool.get("driver", {})
+
+                  rules = driver.get("rules", [])
+                  rules_by_id = {
+                      rule.get("id"): rule
+                      for rule in rules
+                  }
 
                   for result in run.get("results", []):
-                      rule = {}
+                      total += 1
+
+                      rule = None
                       index = result.get("ruleIndex")
 
-                      if index is not None and index < len(rules):
+                      if isinstance(index, int) and 0 <= index < len(rules):
                           rule = rules[index]
+
+                      if rule is None:
+                          rule = rules_by_id.get(
+                              result.get("ruleId"), {}
+                          )
 
                       props = rule.get("properties", {})
                       result_props = result.get("properties", {})
 
-                      tags = props.get("tags", [])
-                      tags += result_props.get("tags", [])
+                      tags = (
+                          props.get("tags", [])
+                          + result_props.get("tags", [])
+                      )
 
-                      cwe = [
+                      cwe = sorted(set(
                           tag for tag in tags
                           if re.search(r"cwe[-_/]?\d+", tag, re.I)
-                      ]
+                      ))
 
                       severity = props.get("security-severity", 0)
 
@@ -89,31 +106,31 @@ jobs:
                       except (TypeError, ValueError):
                           severity = 0
 
+                      level = result.get("level", "unknown")
+
                       if cwe or severity >= 7.0:
                           findings.append({
-                              "rule": result.get("ruleId", "unknown"),
-                              "message": result.get("message", {}).get(
-                                  "text", ""
-                              ),
-                              "level": result.get("level", "unknown"),
+                              "rule": result.get("ruleId"),
+                              "message": result.get("message", {}).get("text", ""),
+                              "level": level,
                               "cwe": cwe,
                               "severity": severity
                           })
 
-          print(f"Total blocking findings: {len(findings)}")
+          print(f"\nSARIF results total: {total}")
+          print(f"Blocking findings: {len(findings)}")
 
           for item in findings:
-              print("\n[SECURITY GATE: BLOCKED]")
-              print("Rule:", item["rule"])
+              print("\nBLOCKED:", item["rule"])
+              print("CWE:", item["cwe"])
+              print("Severity:", item["severity"])
               print("Level:", item["level"])
-              print("Security severity:", item["severity"])
-              print("CWE:", ", ".join(item["cwe"]) or "Not specified")
               print("Description:", item["message"])
 
           if findings:
               print("\nSECURITY GATE FAILED!")
-              print("Security vulnerabilities detected.")
               sys.exit(1)
 
           print("\nSECURITY GATE PASSED!")
           PY
+
