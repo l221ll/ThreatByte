@@ -35,6 +35,7 @@ jobs:
           category: "/language:python"
 
       
+      
       - name: Security Gate - Check CWE findings
         env:
           SARIF_DIR: ${{ steps.analyze.outputs.sarif-output }}
@@ -51,93 +52,83 @@ jobs:
           files = list(root.rglob("*.sarif")) if root.is_dir() else []
 
           if not files:
-              print(f"ERROR: No SARIF files in {root}")
+              print("ERROR: SARIF report not found!")
               sys.exit(1)
 
           findings = []
           total = 0
 
           for file in files:
-              print(f"Reading: {file}")
-
+              print(f"\nReading: {file}")
               data = json.loads(file.read_text(encoding="utf-8"))
-              for run in data.get("runs", []):
-                rules = run.get("tool", {}).get("driver", {}).get("rules", [])
-
-                for result in run.get("results", []):
-                  index = result.get("ruleIndex")
-                  rule = rules[index] if index is not None and index < len(rules) else {}
-
-                  print("\n========== CODEQL FINDING ==========")
-                  print("Rule ID:", result.get("ruleId"))
-                  print("Message:", result.get("message", {}).get("text"))
-                  print("Result properties:", result.get("properties", {}))
-                  print("Rule properties:", rule.get("properties", {}))
-                  print("Rule tags:", rule.get("properties", {}).get("tags", []))
 
               for run in data.get("runs", []):
-                  tool = run.get("tool", {})
-                  driver = tool.get("driver", {})
-
+                  driver = run.get("tool", {}).get("driver", {})
                   rules = driver.get("rules", [])
+
+                  # Build a dictionary using ruleId
                   rules_by_id = {
                       rule.get("id"): rule
                       for rule in rules
                   }
 
+                  print(f"CodeQL rules loaded: {len(rules_by_id)}")
+
                   for result in run.get("results", []):
                       total += 1
 
-                      rule = None
-                      index = result.get("ruleIndex")
+                      rule_id = result.get("ruleId", "unknown")
+                      rule = rules_by_id.get(rule_id, {})
 
-                      if isinstance(index, int) and 0 <= index < len(rules):
-                          rule = rules[index]
+                      if not rule:
+                          index = result.get("ruleIndex")
+                          if isinstance(index, int) and 0 <= index < len(rules):
+                              rule = rules[index]
 
-                      if rule is None:
-                          rule = rules_by_id.get(
-                              result.get("ruleId"), {}
-                          )
-
-                      props = rule.get("properties", {})
-                      result_props = result.get("properties", {})
-
-                      tags = (
-                          props.get("tags", [])
-                          + result_props.get("tags", [])
+                      metadata = json.dumps(
+                          {"rule": rule, "result": result},
+                          ensure_ascii=False
                       )
 
-                      cwe = sorted(set(
-                          tag for tag in tags
-                          if re.search(r"cwe[-_/]?\d+", tag, re.I)
-                      ))
+                      cwe = sorted(set(re.findall(
+                          r"CWE[-_/ ]?0*\d+",
+                          metadata,
+                          re.IGNORECASE
+                      )))
 
+                      props = rule.get("properties", {})
                       severity = props.get("security-severity", 0)
 
                       try:
                           severity = float(severity)
-                      except (TypeError, ValueError):
+                      except (ValueError, TypeError):
                           severity = 0
 
                       level = result.get("level", "unknown")
 
+                      print(f"\nRule: {rule_id}")
+                      print(f"CWE: {cwe}")
+                      print(f"Security severity: {severity}")
+
                       if cwe or severity >= 7.0:
                           findings.append({
-                              "rule": result.get("ruleId"),
-                              "message": result.get("message", {}).get("text", ""),
-                              "level": level,
+                              "rule": rule_id,
                               "cwe": cwe,
-                              "severity": severity
+                              "severity": severity,
+                              "level": level,
+                              "message": result.get(
+                                  "message", {}
+                              ).get("text", "")
                           })
 
           print(f"\nSARIF results total: {total}")
           print(f"Blocking findings: {len(findings)}")
 
           for item in findings:
-              print("\nBLOCKED:", item["rule"])
+              print("\n[BLOCKED]")
+              print("Rule:", item["rule"])
               print("CWE:", item["cwe"])
               print("Severity:", item["severity"])
-              print("Level:", item["level"])
               print("Description:", item["message"])
 
           if findings:
@@ -146,4 +137,5 @@ jobs:
 
           print("\nSECURITY GATE PASSED!")
           PY
+
 
