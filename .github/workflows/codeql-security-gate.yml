@@ -61,6 +61,19 @@ jobs:
               print(f"Reading: {file}")
 
               data = json.loads(file.read_text(encoding="utf-8"))
+              for run in data.get("runs", []):
+                rules = run.get("tool", {}).get("driver", {}).get("rules", [])
+
+                for result in run.get("results", []):
+                  index = result.get("ruleIndex")
+                  rule = rules[index] if index is not None and index < len(rules) else {}
+
+                  print("\n========== CODEQL FINDING ==========")
+                  print("Rule ID:", result.get("ruleId"))
+                  print("Message:", result.get("message", {}).get("text"))
+                  print("Result properties:", result.get("properties", {}))
+                  print("Rule properties:", rule.get("properties", {}))
+                  print("Rule tags:", rule.get("properties", {}).get("tags", []))
 
               for run in data.get("runs", []):
                   tool = run.get("tool", {})
