@@ -1,0 +1,119 @@
+
+name: CodeQL Security Gate
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+
+jobs:
+  codeql:
+    name: CodeQL Security Analysis
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: python
+          queries: security-extended
+
+      - name: Perform CodeQL Analysis
+        id: analyze
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: "/language:python"
+
+      - name: Security Gate - Check CWE findings
+        env:
+          SARIF_DIR: ${{ steps.analyze.outputs.sarif-output }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          sarif_dir = Path(os.environ["SARIF_DIR"])
+          files = list(sarif_dir.rglob("*.sarif")) if sarif_dir.is_dir() else []
+
+          if not files:
+              print("ERROR: CodeQL SARIF report not found!")
+              sys.exit(1)
+
+          findings = []
+
+          for file in files:
+              with file.open(encoding="utf-8") as f:
+                  report = json.load(f)
+
+              for run in report.get("runs", []):
+                  rules = run.get("tool", {}).get(
+                      "driver", {}
+                  ).get("rules", [])
+
+                  for result in run.get("results", []):
+                      rule = {}
+                      index = result.get("ruleIndex")
+
+                      if index is not None and index < len(rules):
+                          rule = rules[index]
+
+                      props = rule.get("properties", {})
+                      result_props = result.get("properties", {})
+
+                      tags = props.get("tags", [])
+                      tags += result_props.get("tags", [])
+
+                      cwe = [
+                          tag for tag in tags
+                          if re.search(r"cwe[-_/]?\d+", tag, re.I)
+                      ]
+
+                      severity = props.get("security-severity", 0)
+
+                      try:
+                          severity = float(severity)
+                      except (TypeError, ValueError):
+                          severity = 0
+
+                      if cwe or severity >= 7.0:
+                          findings.append({
+                              "rule": result.get("ruleId", "unknown"),
+                              "message": result.get("message", {}).get(
+                                  "text", ""
+                              ),
+                              "level": result.get("level", "unknown"),
+                              "cwe": cwe,
+                              "severity": severity
+                          })
+
+          print(f"Total blocking findings: {len(findings)}")
+
+          for item in findings:
+              print("\n[SECURITY GATE: BLOCKED]")
+              print("Rule:", item["rule"])
+              print("Level:", item["level"])
+              print("Security severity:", item["severity"])
+              print("CWE:", ", ".join(item["cwe"]) or "Not specified")
+              print("Description:", item["message"])
+
+          if findings:
+              print("\nSECURITY GATE FAILED!")
+              print("Security vulnerabilities detected.")
+              sys.exit(1)
+
+          print("\nSECURITY GATE PASSED!")
+          PY
