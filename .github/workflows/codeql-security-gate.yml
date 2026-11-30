@@ -36,6 +36,7 @@ jobs:
 
       
       
+      
       - name: Security Gate - Check CWE findings
         env:
           SARIF_DIR: ${{ steps.analyze.outputs.sarif-output }}
@@ -44,7 +45,6 @@ jobs:
           python3 - <<'PY'
           import json
           import os
-          import re
           import sys
           from pathlib import Path
 
@@ -52,90 +52,53 @@ jobs:
           files = list(root.rglob("*.sarif")) if root.is_dir() else []
 
           if not files:
-              print("ERROR: SARIF report not found!")
+              print("ERROR: CodeQL SARIF report not found!")
               sys.exit(1)
 
           findings = []
-          total = 0
 
           for file in files:
-              print(f"\nReading: {file}")
+              print(f"Reading: {file}")
               data = json.loads(file.read_text(encoding="utf-8"))
 
               for run in data.get("runs", []):
-                  driver = run.get("tool", {}).get("driver", {})
-                  rules = driver.get("rules", [])
-
-                  # Build a dictionary using ruleId
-                  rules_by_id = {
-                      rule.get("id"): rule
-                      for rule in rules
-                  }
-
-                  print(f"CodeQL rules loaded: {len(rules_by_id)}")
-
                   for result in run.get("results", []):
-                      total += 1
+                      locations = result.get("locations", [])
 
-                      rule_id = result.get("ruleId", "unknown")
-                      rule = rules_by_id.get(rule_id, {})
+                      location = "Unknown location"
 
-                      if not rule:
-                          index = result.get("ruleIndex")
-                          if isinstance(index, int) and 0 <= index < len(rules):
-                              rule = rules[index]
+                      if locations:
+                          physical = locations[0].get(
+                              "physicalLocation", {}
+                          )
+                          artifact = physical.get("artifactLocation", {})
+                          region = physical.get("region", {})
 
-                      metadata = json.dumps(
-                          {"rule": rule, "result": result},
-                          ensure_ascii=False
-                      )
+                          path = artifact.get("uri", "unknown")
+                          line = region.get("startLine", "?")
 
-                      cwe = sorted(set(re.findall(
-                          r"CWE[-_/ ]?0*\d+",
-                          metadata,
-                          re.IGNORECASE
-                      )))
+                          location = f"{path}:{line}"
 
-                      props = rule.get("properties", {})
-                      severity = props.get("security-severity", 0)
+                      findings.append({
+                          "rule": result.get("ruleId", "unknown"),
+                          "message": result.get(
+                              "message", {}
+                          ).get("text", ""),
+                          "location": location
+                      })
 
-                      try:
-                          severity = float(severity)
-                      except (ValueError, TypeError):
-                          severity = 0
-
-                      level = result.get("level", "unknown")
-
-                      print(f"\nRule: {rule_id}")
-                      print(f"CWE: {cwe}")
-                      print(f"Security severity: {severity}")
-
-                      if cwe or severity >= 7.0:
-                          findings.append({
-                              "rule": rule_id,
-                              "cwe": cwe,
-                              "severity": severity,
-                              "level": level,
-                              "message": result.get(
-                                  "message", {}
-                              ).get("text", "")
-                          })
-
-          print(f"\nSARIF results total: {total}")
-          print(f"Blocking findings: {len(findings)}")
+          print(f"\nTotal security findings: {len(findings)}")
 
           for item in findings:
-              print("\n[BLOCKED]")
+              print("\n[SECURITY GATE BLOCKED]")
               print("Rule:", item["rule"])
-              print("CWE:", item["cwe"])
-              print("Severity:", item["severity"])
+              print("Location:", item["location"])
               print("Description:", item["message"])
 
           if findings:
               print("\nSECURITY GATE FAILED!")
+              print("Security findings must be resolved.")
               sys.exit(1)
 
           print("\nSECURITY GATE PASSED!")
           PY
-
-
