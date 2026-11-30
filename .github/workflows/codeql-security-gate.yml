@@ -37,68 +37,131 @@ jobs:
       
       
       
+      
       - name: Security Gate - Check CWE findings
+        uses: actions/github-script@v7
         env:
           SARIF_DIR: ${{ steps.analyze.outputs.sarif-output }}
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          import json
-          import os
-          import sys
-          from pathlib import Path
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
 
-          root = Path(os.environ["SARIF_DIR"])
-          files = list(root.rglob("*.sarif")) if root.is_dir() else []
+            // Count results in the SARIF report.
+            const root = process.env.SARIF_DIR;
+            let sarifResults = 0;
 
-          if not files:
-              print("ERROR: CodeQL SARIF report not found!")
-              sys.exit(1)
+            function readSarif(dir) {
+              if (!fs.existsSync(dir)) {
+                throw new Error(`SARIF directory not found: ${dir}`);
+              }
 
-          findings = []
+              for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
+                const fullPath = path.join(dir, entry.name);
 
-          for file in files:
-              print(f"Reading: {file}")
-              data = json.loads(file.read_text(encoding="utf-8"))
+                if (entry.isDirectory()) {
+                  readSarif(fullPath);
+                } else if (entry.name.endsWith('.sarif')) {
+                  const data = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
 
-              for run in data.get("runs", []):
-                  for result in run.get("results", []):
-                      locations = result.get("locations", [])
+                  for (const run of data.runs || []) {
+                    sarifResults += (run.results || []).length;
+                  }
+                }
+              }
+            }
 
-                      location = "Unknown location"
+            readSarif(root);
 
-                      if locations:
-                          physical = locations[0].get(
-                              "physicalLocation", {}
-                          )
-                          artifact = physical.get("artifactLocation", {})
-                          region = physical.get("region", {})
+            console.log(`SARIF results: ${sarifResults}`);
 
-                          path = artifact.get("uri", "unknown")
-                          line = region.get("startLine", "?")
+            // Wait for GitHub Code Scanning to process the upload.
+            let alerts = [];
 
-                          location = f"{path}:{line}"
+            for (let attempt = 1; attempt <= 12; attempt++) {
+              alerts = await github.paginate(
+                github.rest.codeScanning.listAlertsForRepo,
+                {
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  tool_name: 'CodeQL',
+                  state: 'open',
+                  ref: context.ref,
+                  per_page: 100
+                }
+              );
 
-                      findings.append({
-                          "rule": result.get("ruleId", "unknown"),
-                          "message": result.get(
-                              "message", {}
-                          ).get("text", ""),
-                          "location": location
-                      })
+              alerts = alerts.filter(alert =>
+                alert.most_recent_instance?.commit_sha === context.sha
+              );
 
-          print(f"\nTotal security findings: {len(findings)}")
+              if (alerts.length > 0 || sarifResults === 0) {
+                break;
+              }
 
-          for item in findings:
-              print("\n[SECURITY GATE BLOCKED]")
-              print("Rule:", item["rule"])
-              print("Location:", item["location"])
-              print("Description:", item["message"])
+              console.log(`Waiting for Code Scanning alerts (${attempt}/12)...`);
+              await new Promise(resolve => setTimeout(resolve, 5000));
+            }
 
-          if findings:
-              print("\nSECURITY GATE FAILED!")
-              print("Security findings must be resolved.")
-              sys.exit(1)
+            // Fail closed if SARIF contains findings but GitHub
+            // has not made their metadata available.
+            if (sarifResults > 0 && alerts.length === 0) {
+              core.setFailed(
+                'Cannot retrieve CodeQL alerts for this commit. Security Gate cannot verify CWE metadata.'
+              );
+              return;
+            }
 
-          print("\nSECURITY GATE PASSED!")
-          PY
+            const blocking = [];
+
+            for (const alert of alerts) {
+              const rule = alert.rule || {};
+              const tags = rule.tags || [];
+
+              const cweTags = tags.filter(tag =>
+                /external\/cwe\/cwe-\d+/i.test(tag)
+              );
+
+              const critical =
+                rule.security_severity_level === 'critical';
+
+              console.log(`\nRule: ${rule.id}`);
+              console.log(`Severity: ${rule.security_severity_level || rule.severity}`);
+              console.log(`CWE: ${cweTags.join(', ') || 'Not specified'}`);
+
+              if (cweTags.length > 0 || critical) {
+                blocking.push({
+                  id: rule.id,
+                  severity: rule.security_severity_level || rule.severity,
+                  cwe: cweTags,
+                  description: rule.description,
+                  location: alert.most_recent_instance?.location
+                });
+              }
+            }
+
+            console.log(`\nTotal CodeQL alerts: ${alerts.length}`);
+            console.log(`Blocking findings: ${blocking.length}`);
+
+            for (const item of blocking) {
+              console.log('\n[SECURITY GATE BLOCKED]');
+              console.log(`Rule: ${item.id}`);
+              console.log(`Severity: ${item.severity}`);
+              console.log(`CWE: ${item.cwe.join(', ') || 'Critical severity'}`);
+              console.log(`Description: ${item.description}`);
+
+              if (item.location) {
+                console.log(
+                  `Location: ${item.location.path}:${item.location.start_line}`
+                );
+              }
+            }
+
+            if (blocking.length > 0) {
+              core.setFailed(
+                `SECURITY GATE FAILED: ${blocking.length} blocking security findings detected.`
+              );
+            } else {
+              console.log('\nSECURITY GATE PASSED!');
+            }
+
