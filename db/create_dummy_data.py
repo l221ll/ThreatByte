@@ -5,7 +5,7 @@ import hashlib
 
 # Function to hash passwords using MD5
 def hash_password(password):
-    return hashlib.md5(password.encode()).hexdigest()
+    return None
 
 # Function to get current timestamp as a string
 def current_timestamp():
