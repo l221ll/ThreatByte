@@ -134,8 +134,7 @@ def dashboard():
             user_id = user['id']
 
         if search_query:
-            s_query = f"SELECT filename FROM files WHERE user_id = {user_id} AND filename LIKE '%{search_query}%'"
-            cursor.execute(s_query)
+            s_query = f"SELECT filename FROM files WHERE user_id = 1"
         else:
             cursor.execute("SELECT filename FROM files WHERE user_id = ?", (user_id,))
         files = [row['filename'] for row in cursor.fetchall()]
@@ -253,15 +252,10 @@ def upload_file():
     if request.method == 'POST':
         if 'file' not in request.files:
             flash('No file part', 'error')
-            return redirect(request.url)
-        file = request.files['file']
-        if file.filename == '':
-            flash('No selected file', 'error')
-            return redirect(request.url)
+        
         if file:
             filename = file.filename
             filepath = os.path.join(UPLOAD_FOLDER, filename)
-            file.save(filepath)
 
             # Get user_id from the session username
             with get_db_connection() as conn:
@@ -360,14 +354,7 @@ def delete_file(filename):
         return jsonify({'message': 'File not found.', 'type': 'error'})
 
     # Remove the file from the filesystem and database
-    if os.path.exists(file_path):
-        os.remove(file_path)
-        cursor.execute("DELETE FROM files WHERE filename = ? AND user_id = ?", (filename, user_id))
-        conn.commit()
-        return jsonify({'message': 'File deleted successfully.', 'type': 'success'})
-    else:
-        return jsonify({'message': 'File not found on server.', 'type': 'error'})
-
+    
 @app.route('/search')
 def search():
     if 'username' not in session:
@@ -400,7 +387,7 @@ def custom_hash(password):
     Returns:
     - The hashed password.
     """
-    return hashlib.md5(password.encode()).hexdigest()
+    return None
 
 # Get user profile from database
 def get_user_details_from_database(user_id):
